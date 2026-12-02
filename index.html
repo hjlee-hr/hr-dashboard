@@ -660,6 +660,24 @@ html,body{overflow-x:clip!important;overflow-y:visible!important}
 .gender-note{margin:12px 0 0;color:var(--mu);font-size:12px;line-height:1.6}
 .gender-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:680px){.gender-toolbar{align-items:stretch;flex-direction:column}.gender-toolbar select{margin-left:0;width:100%}}
+
+/* v20.2 monthly gender workforce analytics */
+.gender-analysis{margin-top:22px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.gender-analysis-panel{min-width:0;border:1px solid #e9edf2;border-radius:16px;padding:18px;background:#fff}
+.gender-analysis-panel.wide{grid-column:1/-1}
+.gender-analysis-panel h4{margin:0 0 6px;font-size:15px;font-weight:750;color:var(--tx)}
+.gender-chart{position:relative;height:260px;max-width:100%;margin-top:12px}
+.gender-chart.comp{height:290px}
+.gender-analysis .tw{margin-top:12px}
+.gender-analysis table{width:100%;font-size:12px}
+.gender-analysis th,.gender-analysis td{text-align:center;white-space:nowrap}
+.gender-analysis .gender-legend{display:flex;flex-wrap:wrap;gap:14px;color:var(--mu);font-size:12px}
+.gender-analysis .gender-legend i{display:inline-block;width:9px;height:9px;margin-right:5px;border-radius:50%}
+.gender-analysis .gender-metric{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px}
+.gender-analysis .gender-metric strong{font-size:17px;font-weight:750;color:var(--tx)}
+@media(max-width:850px){.gender-analysis{grid-template-columns:1fr}.gender-analysis-panel.wide{grid-column:auto}}
+@media(max-width:600px){.gender-analysis-panel{padding:14px}.gender-chart{height:290px}.gender-chart.comp{height:310px}}
+
 </style>
 </head>
 <body>
@@ -1333,24 +1351,53 @@ function hcTab(m){
 }
 
 
-/* v20: 고용형태별 남녀 월말 재직자 — 개인 식별 데이터는 웹에 전달하지 않습니다. */
+/* v20.2: 월말 고용형태 × 성별 분석 — aggregate data only */
 function monthlyGenderPanel(m){
   const all=D['13_Monthly_Gender_HC']||[];
   const host=card(m,'고용형태별 남녀 인원현황',`<p class="mrnote">고용노동부 통계조사용 · 원본 월별 재직자 명부의 고용형태(E열) × 성별(AX열, 남/여) 집계</p><div class="gender-toolbar"><label for="genderMonth">기준월 <select id="genderMonth" aria-label="성별 인원 집계 기준월"></select></label><div class="gender-actions"><button type="button" id="genderCsv">CSV 내려받기</button></div></div><div id="genderData"></div><p class="gender-note">지난달 이전 확정 자료는 자동으로 덮어쓰지 않습니다. 당월 자료는 잠정이며 월말 확정 인원과 다를 수 있습니다. 집계 범위는 제출하는 정부 통계조사의 기준과 대조해 주세요.</p>`);
   const area=host.querySelector('#genderData'), select=host.querySelector('#genderMonth');
-  const months=[...new Set(all.map(r=>String(r['기준월']||'').trim()).filter(x=>/^\d{4}-\d{2}$/.test(x)))].sort().reverse();
+  const months=[...new Set(all.map(r=>String(r['기준월']||'').trim()).filter(x=>/^\d{4}-\d{2}$/.test(x)))].sort();
   if(!months.length){select.disabled=true;host.querySelector('#genderCsv').disabled=true;area.innerHTML='<p class="mrnote">누적 자료가 없습니다. Apps Script의 updateMonthlyGenderHC 함수를 실행하고 API에 13_Monthly_Gender_HC 시트를 연결해 주세요.</p>';return;}
-  select.innerHTML=months.map(x=>`<option value="${esc(x)}">${esc(x.slice(0,4))}년 ${esc(String(Number(x.slice(5))))}월</option>`).join('');
-  let visible=[];
+  select.innerHTML=[...months].reverse().map(x=>`<option value="${esc(x)}">${esc(x.slice(0,4))}년 ${Number(x.slice(5))}월</option>`).join('');
+  let visible=[];let localCharts=[];
   const genderOrder=['임원','정규직','계약직','계약직(인턴)','파견직'];
-  const employmentRank=t=>{const n=genderOrder.indexOf(String(t||'').replace(/\s+/g,'').replace(/（/g,'(').replace(/）/g,')'));return n<0?genderOrder.length:n;};
+  const normType=x=>String(x||'').replace(/\s+/g,'').replace(/（/g,'(').replace(/）/g,')');
+  const employmentRank=t=>{const n=genderOrder.indexOf(normType(t));return n<0?genderOrder.length:n;};
+  const tidy=rows=>rows.sort((a,b)=>employmentRank(a['고용형태'])-employmentRank(b['고용형태'])||String(a['고용형태']).localeCompare(String(b['고용형태']),'ko'));
+  const val=(rows,field)=>rows.reduce((n,r)=>n+num(r[field]),0);
+  const byMonth=new Map(months.map(month=>[month,all.filter(r=>String(r['기준월']||'').trim()===month)]));
+  const pct=(n,d)=>d?(n/d*100).toFixed(1)+'%':'—';
+  const delta=(current,previous)=>previous===null?'전월 자료 없음':`${current-previous>0?'+':''}${current-previous}명`;
+  const canvasChart=(selector,config)=>{
+    const canvas=area.querySelector(selector);if(!canvas||typeof Chart==='undefined')return;
+    const chart=new Chart(canvas,config);localCharts.push(chart);charts.push(chart);
+  };
   const render=()=>{
-    visible=all.filter(r=>r['기준월']===select.value).sort((a,b)=>employmentRank(a['고용형태'])-employmentRank(b['고용형태']) || String(a['고용형태']).localeCompare(String(b['고용형태']),'ko'));
-    const totals={male:0,female:0,unknown:0,sum:0};
-    for(const r of visible){totals.male+=num(r['남성']);totals.female+=num(r['여성']);totals.unknown+=num(r['미확인']);totals.sum+=num(r['합계']);}
+    for(const ch of localCharts){try{ch.destroy();}catch(_){ }charts=charts.filter(x=>x!==ch);}localCharts=[];
+    visible=tidy([...(byMonth.get(select.value)||[])]);
+    const totals={male:val(visible,'남성'),female:val(visible,'여성'),unknown:val(visible,'미확인'),sum:val(visible,'합계')};
     const state=visible.some(r=>r['상태']==='잠정')?'잠정':'확정';
     const rows=visible.map(r=>`<tr><td>${esc(r['고용형태']||'미분류')}</td><td>${num(r['남성'])}명</td><td>${num(r['여성'])}명</td><td><b>${num(r['합계'])}명</b></td></tr>`).join('');
-    area.innerHTML=`<p class="mrnote">${esc(select.value)} · <strong>${state}</strong> · 전체 ${totals.sum}명</p><div class="tw"><table class="gender-hc-table"><thead><tr><th>고용형태</th><th>남성</th><th>여성</th><th>합계</th></tr></thead><tbody>${rows}</tbody><tfoot><tr><td>총계</td><td>${totals.male}명</td><td>${totals.female}명</td><td>${totals.sum}명</td></tr></tfoot></table></div><p class="gender-note">※ 계약직(인턴)은 장애인 근로자 및 3개월 미만 단기계약직을 의미합니다.</p>`;
+    const scope=months.filter(k=>k<=select.value);
+    const history=scope.slice(-12); // 분석은 저장된 최대 12개월, 현재 선택월까지
+    const prev=scope.length>=2?byMonth.get(scope[scope.length-2]):null;
+    const prevMale=prev?val(prev,'남성'):null,prevFemale=prev?val(prev,'여성'):null;
+    const trends=history.map(k=>({key:k,label:k.slice(2).replace('-','.'),rows:byMonth.get(k)||[]}));
+    const commonOptions={responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom'},tooltip:{callbacks:{label:c=>c.dataset.label+': '+c.formattedValue+'명'}}}};
+    const lineSet=(label,data,color)=>({label,data,borderColor:color,backgroundColor:color,pointRadius:4,pointHoverRadius:6,borderWidth:2.5,tension:.25,fill:false,spanGaps:false});
+    const types=[...genderOrder,...new Set(visible.map(r=>String(r['고용형태']||'미분류')))].filter((t,i,a)=>a.indexOf(t)===i);
+    const composition=types.map(type=>({type,rows:visible.filter(r=>normType(r['고용형태'])===normType(type))})).filter(x=>x.rows.length);
+    const chartHeight=Math.max(240,composition.length*41+90);
+    area.innerHTML=`<p class="mrnote">${esc(select.value)} · <strong>${state}</strong> · 전체 ${totals.sum}명</p><div class="tw"><table class="gender-hc-table"><thead><tr><th>고용형태</th><th>남성</th><th>여성</th><th>합계</th></tr></thead><tbody>${rows}</tbody><tfoot><tr><td>총계</td><td>${totals.male}명</td><td>${totals.female}명</td><td>${totals.sum}명</td></tr></tfoot></table></div><p class="gender-note">※ 계약직(인턴)은 장애인 근로자 및 3개월 미만 단기계약직을 의미합니다.</p>
+    <section class="gender-analysis" aria-label="고용형태별 성별 월간 분석">
+      <div class="gender-analysis-panel"><h4>① 남녀 구성 변화</h4><p class="mrnote">선택 월까지의 월말 인원 추이 · 최근 최대 12개월</p><div class="gender-chart"><canvas id="genderTrend" aria-label="남녀 월말 인원 추이"></canvas></div><div class="gender-metric"><span>남성 <strong>${totals.male}명</strong> <small>${esc(delta(totals.male,prevMale))}</small></span><span>여성 <strong>${totals.female}명</strong> <small>${esc(delta(totals.female,prevFemale))}</small></span></div><p class="gender-note">구성비: 남성 ${pct(totals.male,totals.male+totals.female)} · 여성 ${pct(totals.female,totals.male+totals.female)} (성별 확인 인원 기준)</p></div>
+      <div class="gender-analysis-panel"><h4>② 고용형태별 성별 구성비</h4><p class="mrnote">${esc(select.value)} 기준 · 고용형태 내부의 남녀 비율</p><div class="gender-chart comp" style="height:${chartHeight}px"><canvas id="genderComposition" aria-label="고용형태별 남녀 구성비"></canvas></div><p class="gender-note">성별 확인 인원에 대한 비율입니다. 미확인 성별은 비율 계산에서 제외합니다.</p></div>
+      <div class="gender-analysis-panel wide"><h4>③ 정규직·계약직 월별 변화</h4><p class="mrnote">선택 월까지의 월말 인원 추이 · 계약직(인턴)은 별도 분류 · 좌측 축 정규직 / 우측 축 계약직</p><div class="gender-chart"><canvas id="genderEmploymentTrend" aria-label="정규직 계약직 월별 인원 추이"></canvas></div><div class="tw"><table class="gender-hc-table"><thead><tr><th>고용형태</th><th>선택월</th><th>전월</th><th>증감</th></tr></thead><tbody>${['정규직','계약직'].map(type=>{const cur=val(visible.filter(r=>normType(r['고용형태'])===type),'합계');const old=prev?val(prev.filter(r=>normType(r['고용형태'])===type),'합계'):null;return `<tr><td>${type}</td><td>${cur}명</td><td>${old===null?'—':old+'명'}</td><td>${esc(delta(cur,old))}</td></tr>`;}).join('')}</tbody></table></div></div>
+    </section>`;
+    canvasChart('#genderTrend',{type:'line',data:{labels:trends.map(x=>x.label),datasets:[lineSet('남성',trends.map(x=>val(x.rows,'남성')),'#3869c7'),lineSet('여성',trends.map(x=>val(x.rows,'여성')),'#de8e69')]},options:{...commonOptions,scales:{y:{beginAtZero:true,ticks:{precision:0}},x:{grid:{display:false}}}}});
+    const compDen=composition.map(x=>val(x.rows,'남성')+val(x.rows,'여성'));
+    canvasChart('#genderComposition',{type:'bar',data:{labels:composition.map(x=>x.type),datasets:[{label:'남성',data:composition.map((x,i)=>compDen[i]?100*val(x.rows,'남성')/compDen[i]:0),backgroundColor:'#3869c7',borderRadius:3},{label:'여성',data:composition.map((x,i)=>compDen[i]?100*val(x.rows,'여성')/compDen[i]:0),backgroundColor:'#de8e69',borderRadius:3}]},options:{...commonOptions,indexAxis:'y',scales:{x:{stacked:true,min:0,max:100,ticks:{callback:v=>v+'%'}},y:{stacked:true,grid:{display:false}}},plugins:{...commonOptions.plugins,tooltip:{callbacks:{label:ctx=>{const i=ctx.dataIndex,person=val(composition[i].rows,ctx.dataset.label);return `${ctx.dataset.label}: ${person}명 (${ctx.parsed.x.toFixed(1)}%)`;}}}}}});
+    canvasChart('#genderEmploymentTrend',{type:'line',data:{labels:trends.map(x=>x.label),datasets:[lineSet('정규직',trends.map(x=>val(x.rows.filter(r=>normType(r['고용형태'])==='정규직'),'합계')),'#3869c7'),{...lineSet('계약직',trends.map(x=>val(x.rows.filter(r=>normType(r['고용형태'])==='계약직'),'합계')),'#9a83bd'),yAxisID:'yContract'}]},options:{...commonOptions,scales:{y:{type:'linear',position:'left',beginAtZero:true,ticks:{precision:0}},yContract:{type:'linear',position:'right',beginAtZero:true,grid:{drawOnChartArea:false},ticks:{precision:0}},x:{grid:{display:false}}}}});
   };
   select.onchange=render;
   host.querySelector('#genderCsv').onclick=()=>{
